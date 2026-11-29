@@ -101,4 +101,68 @@ class ICat4JSONTest < Minitest::Test
     ICat4JSON.new
     assert_requested(:get, /https:\/\/isec-myjvn-feed1\.ipa\.go\.jp/)
   end
+
+  def test_response_at_size_limit_is_accepted
+    json = JSON.generate({"docTitle" => "t", "itemdata" => []})
+    body = json + (" " * (ICat4JSON::ICat4JSON::MAX_RESPONSE_SIZE - json.bytesize))
+    stub_request(:get, /isec-myjvn-feed1\.ipa\.go\.jp/)
+      .to_return(status: 200, body: body)
+
+    assert_equal "t", ICat4JSON.new.icat.docTitle
+  end
+
+  [
+    OpenSSL::SSL::SSLError.new("certificate verify failed"),
+    Errno::ECONNREFUSED.new,
+    Errno::ECONNRESET.new,
+    Errno::EHOSTUNREACH.new,
+    EOFError.new("end of file reached"),
+    Net::ReadTimeout.new("read timeout")
+  ].each do |error|
+    define_method("test_connection_error_on_#{error.class.name.gsub("::", "_").downcase}") do
+      stub_request(:get, /isec-myjvn-feed1\.ipa\.go\.jp/).to_raise(error)
+
+      assert_raises(ICat4JSON::ConnectionError) { ICat4JSON.new }
+    end
+  end
+
+  def test_binary_utf8_body_is_parsed
+    stub_request(:get, /isec-myjvn-feed1\.ipa\.go\.jp/)
+      .to_return(status: 200, body: @fixture.b)
+
+    assert_equal "脆弱性対策情報", ICat4JSON.new.icat.docTitle
+  end
+
+  def test_parse_error_on_invalid_utf8
+    stub_request(:get, /isec-myjvn-feed1\.ipa\.go\.jp/)
+      .to_return(status: 200, body: "{\"docTitle\":\"\xFF\xFE\"}".b)
+
+    assert_raises(ICat4JSON::ParseError) { ICat4JSON.new }
+  end
+
+  def test_parse_error_on_non_object_top_level
+    stub_request(:get, /isec-myjvn-feed1\.ipa\.go\.jp/)
+      .to_return(status: 200, body: "[1, 2, 3]")
+
+    assert_raises(ICat4JSON::ParseError) { ICat4JSON.new }
+  end
+
+  def test_parse_error_on_non_array_itemdata
+    stub_request(:get, /isec-myjvn-feed1\.ipa\.go\.jp/)
+      .to_return(status: 200, body: JSON.generate({"itemdata" => "oops"}))
+
+    assert_raises(ICat4JSON::ParseError) { ICat4JSON.new }
+  end
+
+  def test_parse_error_on_non_object_item
+    stub_request(:get, /isec-myjvn-feed1\.ipa\.go\.jp/)
+      .to_return(status: 200, body: JSON.generate({"itemdata" => ["oops"]}))
+
+    assert_raises(ICat4JSON::ParseError) { ICat4JSON.new }
+  end
+
+  def test_gemspec_requires_mfa
+    spec = Gem::Specification.load(File.expand_path("../icat4json.gemspec", __dir__))
+    assert_equal "true", spec.metadata["rubygems_mfa_required"]
+  end
 end

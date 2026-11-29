@@ -11,6 +11,7 @@ Gem::Specification.new do |spec|
   spec.description = "A Ruby gem to fetch and parse vulnerability information from IPA's icat for JSON feed. Provides easy access to Japanese vulnerability database."
   spec.homepage = "https://github.com/masoo/icat4json"
   spec.license = "MIT"
+  spec.metadata["rubygems_mfa_required"] = "true"
   spec.files = Dir.glob("{lib}/**/*").push(
     "LICENSE.txt", "README.md", "icat4json.gemspec"
   ).select { |f| File.file?(f) }

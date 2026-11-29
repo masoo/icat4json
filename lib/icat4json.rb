@@ -1,5 +1,6 @@
 require "icat4json/version"
 require "net/http"
+require "openssl"
 require "uri"
 require "json"
 
@@ -31,16 +32,31 @@ module ICat4JSON
       http.open_timeout = 10
       http.read_timeout = 10
 
-      response = http.request(Net::HTTP::Get.new(uri))
-      unless response.is_a?(Net::HTTPSuccess)
-        raise ConnectionError, "HTTP request failed with status #{response.code}"
-      end
+      body = +""
+      # 全体を読み込んでから比較すると（gzip 展開後の）巨大な応答がメモリに載るため、
+      # 受信しながらサイズを確認して上限超過の時点で打ち切る
+      http.request(Net::HTTP::Get.new(uri)) do |response|
+        unless response.is_a?(Net::HTTPSuccess)
+          raise ConnectionError, "HTTP request failed with status #{response.code}"
+        end
 
-      body = response.body
-      raise Error, "Response too large: #{body.bytesize} bytes" if body.bytesize > MAX_RESPONSE_SIZE
-      body.encode("UTF-8")
-    rescue SocketError, Timeout::Error => e
-      raise ConnectionError, "HTTP request failed: #{e.message}"
+        response.read_body do |chunk|
+          body << chunk
+          if body.bytesize > MAX_RESPONSE_SIZE
+            raise Error, "Response too large: exceeds #{MAX_RESPONSE_SIZE} bytes"
+          end
+        end
+      end
+      to_utf8(body)
+    rescue SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError,
+      Timeout::Error, Net::ProtocolError, Net::HTTPBadResponse => e
+      raise ConnectionError, "HTTP request failed: #{e.class}: #{e.message}"
+    end
+
+    def to_utf8(body)
+      body.force_encoding(Encoding::UTF_8)
+      raise ParseError, "Response is not valid UTF-8" unless body.valid_encoding?
+      body
     end
 
     def parse_json(raw)
@@ -50,6 +66,8 @@ module ICat4JSON
     end
 
     def build_icat_data(json)
+      raise ParseError, "Unexpected JSON structure: top level must be an object" unless json.is_a?(Hash)
+
       ICATData.new(
         itemdata: build_item_data(json["itemdata"]),
         docTitle: json["docTitle"],
@@ -61,7 +79,11 @@ module ICat4JSON
 
     def build_item_data(items)
       return [] if items.nil?
+      raise ParseError, "Unexpected JSON structure: itemdata must be an array" unless items.is_a?(Array)
+
       items.map do |h|
+        raise ParseError, "Unexpected JSON structure: itemdata elements must be objects" unless h.is_a?(Hash)
+
         ItemData.new(
           item_title: h["item_title"],
           item_link: h["item_link"],
