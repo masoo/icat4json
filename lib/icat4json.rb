@@ -3,6 +3,8 @@ require "net/http"
 require "openssl"
 require "uri"
 require "json"
+require "timeout"
+require "zlib"
 
 module ICat4JSON
   class Error < StandardError; end
@@ -13,6 +15,7 @@ module ICat4JSON
     attr_reader :json, :icat
 
     MAX_RESPONSE_SIZE = 1_048_576
+    TOTAL_TIMEOUT = 30
 
     ICATData = Struct.new(:itemdata, :docTitle, :docTitleFix, :docLink, :docDate)
     ItemData = Struct.new(:item_title, :item_link, :item_date, :item_identifier)
@@ -26,6 +29,14 @@ module ICat4JSON
     private
 
     def fetch_feed
+      # read_timeout は 1 回の読み取りごとの制限なので、少しずつ送られ続ける応答に備えて全体も制限する
+      to_utf8(Timeout.timeout(TOTAL_TIMEOUT) { request_feed })
+    rescue SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError,
+      Timeout::Error, Net::ProtocolError, Net::HTTPBadResponse, Zlib::Error => e
+      raise ConnectionError, "HTTP request failed: #{e.class}: #{e.message}"
+    end
+
+    def request_feed
       uri = URI.parse(icat4json_url)
       http = Net::HTTP.new(uri.host, uri.port)
       http.use_ssl = (uri.scheme == "https")
@@ -47,10 +58,7 @@ module ICat4JSON
           end
         end
       end
-      to_utf8(body)
-    rescue SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError,
-      Timeout::Error, Net::ProtocolError, Net::HTTPBadResponse => e
-      raise ConnectionError, "HTTP request failed: #{e.class}: #{e.message}"
+      body
     end
 
     def to_utf8(body)

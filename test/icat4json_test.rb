@@ -161,8 +161,84 @@ class ICat4JSONTest < Minitest::Test
     assert_raises(ICat4JSON::ParseError) { ICat4JSON.new }
   end
 
+  # gzip の展開と受信速度は WebMock のスタブでは再現できないため、実サーバーで確認する
+  def test_connection_error_on_broken_gzip
+    body = "not gzip"
+    response = "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: #{body.bytesize}\r\n\r\n#{body}"
+
+    with_server(->(socket) { socket.write(response) }) do |client|
+      error = assert_raises(ICat4JSON::ConnectionError) { client.new }
+      assert_kind_of Zlib::Error, error.cause
+    end
+  end
+
+  def test_connection_error_when_body_exceeds_total_timeout
+    assert_total_timeout("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+  end
+
+  def test_connection_error_when_headers_exceed_total_timeout
+    assert_total_timeout("HTTP/1.1 200 OK\r\nX-Slow: ")
+  end
+
   def test_gemspec_requires_mfa
     spec = Gem::Specification.load(File.expand_path("../icat4json.gemspec", __dir__))
     assert_equal "true", spec.metadata["rubygems_mfa_required"]
+  end
+
+  private
+
+  # 少しずつ送り続ける（read_timeout には掛からない）応答が全体の制限時間で打ち切られること
+  def assert_total_timeout(prefix)
+    drip = lambda do |socket|
+      socket.write(prefix)
+      100.times do
+        socket.write("x")
+        sleep 0.05
+      end
+    end
+
+    with_server(drip) do |client|
+      with_total_timeout(0.3) do
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        error = assert_raises(ICat4JSON::ConnectionError) { client.new }
+        assert_kind_of Timeout::Error, error.cause
+        assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 3
+      end
+    end
+  end
+
+  def with_total_timeout(seconds)
+    klass = ICat4JSON::ICat4JSON
+    original = klass.send(:remove_const, :TOTAL_TIMEOUT)
+    klass.const_set(:TOTAL_TIMEOUT, seconds)
+    yield
+  ensure
+    klass.send(:remove_const, :TOTAL_TIMEOUT)
+    klass.const_set(:TOTAL_TIMEOUT, original)
+  end
+
+  def with_server(handler)
+    WebMock.disable!
+    server = TCPServer.new("127.0.0.1", 0)
+    thread = Thread.new do
+      loop do
+        socket = server.accept
+        begin
+          nil until socket.gets == "\r\n"
+          handler.call(socket)
+        rescue SystemCallError, IOError
+          # クライアントが先に切断した場合
+        ensure
+          socket.close
+        end
+      end
+    end
+    url = "http://127.0.0.1:#{server.addr[1]}/"
+    yield Class.new(ICat4JSON::ICat4JSON) { define_method(:icat4json_url) { url } }
+  ensure
+    thread&.kill
+    thread&.join
+    server&.close
+    WebMock.enable!
   end
 end
